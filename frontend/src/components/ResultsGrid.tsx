@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Layers } from "lucide-react";
+import { Clock, PackageSearch } from "lucide-react";
 import ProductCard from "./ProductCard";
 import type { SearchResponse } from "@/types";
 
@@ -12,18 +12,18 @@ interface ResultsGridProps {
 export default function ResultsGrid({ results, isLoading }: ResultsGridProps) {
   if (isLoading) {
     return (
-      <div className="space-y-4">
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <div className="w-4 h-4 border-2 border-foreground/20 border-t-foreground rounded-full animate-spin" />
+      <div>
+        <div className="flex items-center gap-2 text-[13px] mb-4" style={{ color: "var(--text-secondary)" }}>
+          <div className="w-4 h-4 border-2 rounded-full animate-spin" style={{ borderColor: "var(--border-strong)", borderTopColor: "var(--text-primary)" }} />
           AI가 유사한 상품을 검색하고 있습니다...
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-          {Array.from({ length: 10 }).map((_, i) => (
-            <div key={i} className="rounded-xl overflow-hidden border border-border">
-              <div className="aspect-[3/4] skeleton" />
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div key={i} className="rounded-xl overflow-hidden" style={{ border: "1px solid var(--border)" }}>
+              <div style={{ height: 300 }} className="skeleton" />
               <div className="p-3 space-y-2">
-                <div className="h-3 w-16 skeleton rounded" />
-                <div className="h-4 w-full skeleton rounded" />
+                <div className="h-3 w-14 skeleton rounded" />
+                <div className="h-3 w-full skeleton rounded" />
                 <div className="h-4 w-20 skeleton rounded" />
               </div>
             </div>
@@ -37,39 +37,38 @@ export default function ResultsGrid({ results, isLoading }: ResultsGridProps) {
 
   if (results.total === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 text-center">
-        <div className="p-4 rounded-full bg-accent mb-4">
-          <Layers className="w-8 h-8 text-muted-foreground" />
+      <div className="flex flex-col items-center justify-center py-24 text-center">
+        <div className="w-14 h-14 rounded-full flex items-center justify-center mb-4" style={{ background: "var(--border)" }}>
+          <PackageSearch className="w-6 h-6" style={{ color: "var(--text-muted)" }} />
         </div>
-        <h3 className="text-lg font-semibold">검색 결과가 없습니다</h3>
-        <p className="text-sm text-muted-foreground mt-1 max-w-sm">
-          다른 이미지를 업로드하거나 검색어를 변경해보세요.
-          데이터가 아직 수집되지 않았다면 관리 페이지에서 크롤링을 시작하세요.
+        <h3 className="text-[16px] font-semibold mb-1">검색 결과가 없습니다</h3>
+        <p className="text-[13px] max-w-xs" style={{ color: "var(--text-secondary)" }}>
+          다른 이미지를 업로드하거나 검색어를 변경해보세요. 아직 데이터가 없다면 관리 페이지에서 크롤링을 시작하세요.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
+    <div>
+      <div className="flex items-center justify-between mb-4">
+        <span className="text-[13px] font-medium">
+          {results.total}개 상품
+        </span>
         <div className="flex items-center gap-3">
-          <span className="text-sm font-medium">
-            {results.total}개 상품 발견
-          </span>
-          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+          {results.query_text && (
+            <span className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+              &ldquo;{results.query_text}&rdquo;
+            </span>
+          )}
+          <span className="flex items-center gap-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
             <Clock className="w-3 h-3" />
             {results.processing_time_ms.toFixed(0)}ms
           </span>
         </div>
-        {results.query_text && (
-          <span className="text-xs text-muted-foreground">
-            &quot;{results.query_text}&quot;
-          </span>
-        )}
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
         {results.results.map((result, i) => (
           <ProductCard key={result.product.id} result={result} index={i} />
         ))}
