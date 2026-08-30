@@ -1,16 +1,15 @@
 """
 Musinsa (무신사) crawler.
 
-Musinsa serves SSR HTML with product data directly in the DOM.
-URL pattern: https://www.musinsa.com/category/{catCode}/goods?gf=A
+Musinsa uses Next.js SSR and embeds product data in __NEXT_DATA__.
+Path: __NEXT_DATA__.props.pageProps.dehydratedState.queries[*].state.data.pages[*].data.list
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from typing import AsyncIterator
-
-from bs4 import BeautifulSoup
 
 from app.config import settings
 from app.crawlers.base import BaseCrawler
@@ -47,6 +46,8 @@ MUSINSA_CATEGORIES = {
     }},
 }
 
+CAT_MAPPING = {"001": "top", "002": "outer", "003": "bottom", "020": "dress", "005": "shoes", "004": "bag"}
+
 
 class MusinsaCrawler(BaseCrawler):
     PLATFORM = "musinsa"
@@ -54,29 +55,22 @@ class MusinsaCrawler(BaseCrawler):
     CATEGORY_MAP = MUSINSA_CATEGORIES
 
     async def get_categories(self) -> list[dict]:
-        result = []
-        for key, val in self.CATEGORY_MAP.items():
-            result.append({
-                "id": val["id"],
-                "name": val["name"],
-                "key": key,
-                "sub_categories": [
-                    {"id": k, "name": v} for k, v in val.get("sub", {}).items()
-                ],
-            })
-        return result
+        return [
+            {
+                "id": val["id"], "name": val["name"], "key": key,
+                "sub_categories": [{"id": k, "name": v} for k, v in val.get("sub", {}).items()],
+            }
+            for key, val in self.CATEGORY_MAP.items()
+        ]
 
     async def crawl_products(
-        self,
-        category: str | None = None,
-        max_pages: int | None = None,
+        self, category: str | None = None, max_pages: int | None = None,
     ) -> AsyncIterator[ProductCreate]:
         max_pages = max_pages or settings.CRAWL_MAX_PAGES
 
         cat_ids = []
         if category and category in self.CATEGORY_MAP:
-            sub = self.CATEGORY_MAP[category].get("sub", {})
-            cat_ids = list(sub.keys())
+            cat_ids = list(self.CATEGORY_MAP[category].get("sub", {}).keys())
         else:
             for cat in self.CATEGORY_MAP.values():
                 cat_ids.extend(cat.get("sub", {}).keys())
@@ -85,7 +79,7 @@ class MusinsaCrawler(BaseCrawler):
             page = 1
             while page <= max_pages:
                 try:
-                    products = await self._scrape_page(cat_id, page)
+                    products = await self._fetch_from_next_data(cat_id, page)
                     if not products:
                         break
                     for p in products:
@@ -93,140 +87,119 @@ class MusinsaCrawler(BaseCrawler):
                     logger.info("Musinsa cat=%s page=%d: %d products", cat_id, page, len(products))
                     page += 1
                 except Exception as e:
-                    logger.error("Musinsa crawl error (cat=%s, page=%d): %s", cat_id, page, e)
+                    logger.error("Musinsa crawl error (cat=%s page=%d): %s", cat_id, page, e)
                     break
 
-    async def _scrape_page(self, category_id: str, page: int) -> list[ProductCreate]:
+    async def _fetch_from_next_data(self, category_id: str, page: int) -> list[ProductCreate]:
         url = f"{self.BASE_URL}/category/{category_id}/goods"
         params = {"page": page, "gf": "A"}
         resp = await self._fetch(url, params=params)
-        soup = BeautifulSoup(resp.text, "lxml")
+
+        match = re.search(
+            r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+            resp.text,
+            re.DOTALL,
+        )
+        if not match:
+            logger.warning("No __NEXT_DATA__ found for cat=%s page=%d", category_id, page)
+            return []
+
+        try:
+            next_data = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            logger.warning("Failed to parse __NEXT_DATA__ JSON for cat=%s", category_id)
+            return []
+
+        goods_list = self._extract_goods_list(next_data)
+        if not goods_list:
+            return []
 
         products = []
+        seen = set()
+        parent_cat = category_id[:3]
 
-        for link_el in soup.select("a[href*='/products/']"):
+        for raw in goods_list:
             try:
-                href = link_el.get("href", "")
-                pid_match = re.search(r"/products/(\d+)", href)
-                if not pid_match:
+                goods_no = str(raw.get("goodsNo", ""))
+                if not goods_no or goods_no in seen:
                     continue
-                pid = pid_match.group(1)
+                seen.add(goods_no)
 
-                card = link_el
-                while card and card.name != "div":
-                    card = card.parent
-                if not card:
-                    card = link_el.parent
-
-                img = link_el.select_one("img") or (card.select_one("img") if card else None)
-                image_url = ""
-                if img:
-                    image_url = img.get("src", "") or img.get("data-src", "") or img.get("data-original", "")
-                    if image_url.startswith("//"):
-                        image_url = f"https:{image_url}"
-
-                text_content = link_el.get_text(separator="|", strip=True) if link_el else ""
-                parent_text = card.get_text(separator="|", strip=True) if card else text_content
-
-                brand = ""
-                name = ""
-                price = 0
-                original_price = 0
-                discount_rate = 0.0
-                rating = None
-                review_count = None
-
-                parts = [p.strip() for p in parent_text.split("|") if p.strip()]
-
-                price_pattern = re.compile(r"([\d,]+)원")
-                discount_pattern = re.compile(r"(\d+)%")
-                rating_pattern = re.compile(r"(\d\.\d)\((\d[\d,]*)\)")
-
-                name_parts = []
-                for part in parts:
-                    price_m = price_pattern.search(part)
-                    disc_m = discount_pattern.search(part)
-                    rate_m = rating_pattern.search(part)
-
-                    if rate_m:
-                        rating = float(rate_m.group(1))
-                        review_text = rate_m.group(2).replace(",", "").replace("천", "000").replace("+", "")
-                        review_count = int(re.sub(r"[^\d]", "", review_text) or "0")
-                    elif price_m and not disc_m:
-                        p_val = int(price_m.group(1).replace(",", ""))
-                        if price == 0:
-                            price = p_val
-                        elif p_val != price:
-                            original_price = max(price, p_val)
-                            price = min(price, p_val)
-                    elif disc_m and price_pattern.search(part):
-                        disc_val = int(disc_m.group(1))
-                        p_val = int(price_pattern.search(part).group(1).replace(",", ""))
-                        discount_rate = float(disc_val)
-                        price = p_val
-                    elif disc_m and not price_m:
-                        discount_rate = float(disc_m.group(1))
-                    elif part in ("옵션", "남성", "여성", "공용", "옵션비 별도"):
-                        continue
-                    elif not name:
-                        if len(part) > 2 and not part.isdigit():
-                            name = part
-                    elif not brand and len(part) > 1 and part != name:
-                        pass
-
+                name = raw.get("goodsName", "")
                 if not name:
-                    name_candidates = [p for p in parts if len(p) > 5 and not price_pattern.search(p) and not rating_pattern.search(p)]
-                    if name_candidates:
-                        name = name_candidates[0]
-
-                if not name or not pid:
                     continue
 
-                brand_el = card.select_one("[class*='brand']") if card else None
-                if brand_el:
-                    brand = brand_el.get_text(strip=True)
-                else:
-                    for p in parts:
-                        if len(p) > 1 and p != name and not price_pattern.search(p) and not rating_pattern.search(p) and p not in ("옵션", "남성", "여성", "공용", "옵션비 별도"):
-                            brand = p
-                            break
+                price = int(raw.get("price") or raw.get("salePrice") or 0)
+                normal_price = int(raw.get("normalPrice") or raw.get("originPrice") or price)
+                sale_rate = raw.get("saleRate") or raw.get("discountRate") or 0
+                if isinstance(sale_rate, str):
+                    sale_rate = float(sale_rate.replace("%", "")) if sale_rate else 0
 
-                if original_price == 0 and discount_rate > 0 and price > 0:
-                    original_price = int(price / (1 - discount_rate / 100))
-                if original_price > 0 and discount_rate == 0 and original_price > price:
-                    discount_rate = round((1 - price / original_price) * 100, 1)
+                if normal_price > price and sale_rate == 0:
+                    sale_rate = round((1 - price / normal_price) * 100, 1)
 
-                parent_cat = category_id[:3] if len(category_id) >= 3 else category_id
-                cat_mapping = {"001": "top", "002": "outer", "003": "bottom", "020": "dress", "005": "shoes", "004": "bag"}
+                thumbnail = raw.get("thumbnail") or raw.get("thumbnailImageUrl") or raw.get("imageUrl") or ""
+
+                brand = raw.get("brandName") or raw.get("brand") or ""
+                gender = raw.get("displayGenderText") or ""
+
+                rating = raw.get("averageReviewScore") or raw.get("rating")
+                review_count = raw.get("reviewCount") or raw.get("totalReviewCount")
 
                 products.append(ProductCreate(
                     platform="musinsa",
-                    platform_product_id=pid,
+                    platform_product_id=goods_no,
                     name=name,
                     brand=brand,
                     price=price,
-                    original_price=original_price or price,
-                    discount_rate=discount_rate,
-                    category=cat_mapping.get(parent_cat, "other"),
+                    original_price=normal_price,
+                    discount_rate=float(sale_rate),
+                    category=CAT_MAPPING.get(parent_cat, "other"),
                     sub_category=self._resolve_category(category_id),
-                    image_url=image_url,
-                    thumbnail_url=image_url,
-                    product_url=f"{self.BASE_URL}/products/{pid}",
-                    rating=rating,
-                    review_count=review_count,
+                    gender=gender,
+                    image_url=thumbnail,
+                    thumbnail_url=thumbnail,
+                    product_url=raw.get("goodsLinkUrl") or f"{self.BASE_URL}/products/{goods_no}",
+                    rating=float(rating) if rating else None,
+                    review_count=int(review_count) if review_count else None,
                 ))
-
             except Exception as e:
-                logger.debug("Failed to parse musinsa product element: %s", e)
-                continue
+                logger.debug("Failed to parse musinsa product: %s", e)
 
-        seen = set()
-        unique = []
-        for p in products:
-            if p.platform_product_id not in seen:
-                seen.add(p.platform_product_id)
-                unique.append(p)
-        return unique
+        return products
+
+    def _extract_goods_list(self, next_data: dict) -> list[dict]:
+        """Navigate the __NEXT_DATA__ structure to find the product list."""
+        try:
+            queries = (
+                next_data.get("props", {})
+                .get("pageProps", {})
+                .get("dehydratedState", {})
+                .get("queries", [])
+            )
+
+            for query in queries:
+                state_data = query.get("state", {}).get("data", {})
+
+                if isinstance(state_data, dict) and "pages" in state_data:
+                    for page_data in state_data["pages"]:
+                        if isinstance(page_data, dict):
+                            inner = page_data.get("data", {})
+                            if isinstance(inner, dict) and "list" in inner:
+                                goods = inner["list"]
+                                if goods and isinstance(goods, list) and isinstance(goods[0], dict):
+                                    if "goodsNo" in goods[0] or "goodsName" in goods[0]:
+                                        return goods
+
+                if isinstance(state_data, dict) and "list" in state_data:
+                    goods = state_data["list"]
+                    if goods and isinstance(goods, list):
+                        return goods
+
+        except Exception as e:
+            logger.debug("Error extracting goods list: %s", e)
+
+        return []
 
     def _resolve_category(self, cat_id: str) -> str:
         for cat in self.CATEGORY_MAP.values():
