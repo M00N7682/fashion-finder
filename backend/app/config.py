@@ -36,7 +36,12 @@ class Settings(BaseSettings):
         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     )
 
-    CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    CORS_ORIGINS: list[str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "https://fashion-finder-nine.vercel.app",
+        "https://fashion-finder-iy6j0pcx8-m00ns-projects-e04cc007.vercel.app",
+    ]
 
     class Config:
         env_file = ".env"
